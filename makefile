@@ -37,6 +37,7 @@ LIB_SOURCES   = CorNode.c                          \
                 corTreeChildPrepend.c              \
                 corTreeChildReplace.c              \
                 corTreeClone.c                     \
+                corTreeEqual.c                     \
                 corTreeFree.c                      \
                 corTreeHeap.c                      \
                 corTreeLookup.c                    \
