@@ -40,7 +40,7 @@ CorNode* corTreeObject(CorAlloc* kaP, const char* name)
 {
   int     nameLen = (name == NULL)? 0 : strlen(name);
   int     bufLen  = sizeof(CorNode) + nameLen + 1;
-  char*   buf     = (kaP != NULL)? corAlloc(kaP, bufLen) : corTreeHeapAlloc(bufLen);
+  char*   buf     = (kaP != NULL)? corAllocNoZero(kaP, bufLen) : corTreeHeapAlloc(bufLen);
   CorNode* nodeP   = (CorNode*) buf;
 
   if (nodeP == NULL)
@@ -82,7 +82,7 @@ CorNode* corTreeArray(CorAlloc* kaP, const char* name)
 {
   int     nameLen = (name == NULL)? 0 : strlen(name);
   int     bufLen  = sizeof(CorNode) + nameLen + 1;
-  char*   buf     = (kaP != NULL)? corAlloc(kaP, bufLen) : corTreeHeapAlloc(bufLen);
+  char*   buf     = (kaP != NULL)? corAllocNoZero(kaP, bufLen) : corTreeHeapAlloc(bufLen);
   CorNode* nodeP   = (CorNode*) buf;
 
   if (nodeP == NULL)
@@ -129,7 +129,7 @@ CorNode* corTreeString(CorAlloc* kaP, const char* name, const char* value)
   int     nameLen  = (name  != NULL)?  strlen(name) : 0;
   int     valueLen = (value != NULL)?  strlen(value) : 0;
   int     bufLen   = sizeof(CorNode) + nameLen + 1 + valueLen + 1;
-  char*   buf      = (kaP != NULL)? corAlloc(kaP, bufLen) : corTreeHeapAlloc(bufLen);
+  char*   buf      = (kaP != NULL)? corAllocNoZero(kaP, bufLen) : corTreeHeapAlloc(bufLen);
   CorNode* nodeP    = (CorNode*) buf;
 
   if (nodeP == NULL)
@@ -159,6 +159,8 @@ CorNode* corTreeString(CorAlloc* kaP, const char* name, const char* value)
   nodeP->kind        = 0;
   nodeP->termId      = 0;
   nodeP->next        = NULL;
+  nodeP->value.head = NULL;                    // the whole value - the allocation is not zeroed (corAllocNoZero)
+  nodeP->value.tail = NULL;
 
   if (value != NULL)
   {
@@ -191,7 +193,7 @@ CorNode* corTreeInteger(CorAlloc* kaP, const char* name, long long value)
 {
   int     nameLen = (name == NULL)? 0 : strlen(name);
   int     bufLen  = sizeof(CorNode) + nameLen + 1;
-  char*   buf     = (kaP != NULL)? corAlloc(kaP, bufLen) : corTreeHeapAlloc(bufLen);
+  char*   buf     = (kaP != NULL)? corAllocNoZero(kaP, bufLen) : corTreeHeapAlloc(bufLen);
   CorNode* nodeP   = (CorNode*) buf;
 
   if (nodeP == NULL)
@@ -210,6 +212,8 @@ CorNode* corTreeInteger(CorAlloc* kaP, const char* name, long long value)
   nodeP->kind     = 0;
   nodeP->termId   = 0;
   nodeP->next     = NULL;
+  nodeP->value.head = NULL;                    // the whole value - the allocation is not zeroed (corAllocNoZero)
+  nodeP->value.tail = NULL;
   nodeP->value.i  = value;
 
   return nodeP;
@@ -233,7 +237,7 @@ CorNode* corTreeFloat(CorAlloc* kaP, const char* name, double value)
 {
   int     nameLen = (name == NULL)? 0 : strlen(name);
   int     bufLen  = sizeof(CorNode) + nameLen + 1;
-  char*   buf     = (kaP != NULL)? corAlloc(kaP, bufLen) : corTreeHeapAlloc(bufLen);
+  char*   buf     = (kaP != NULL)? corAllocNoZero(kaP, bufLen) : corTreeHeapAlloc(bufLen);
   CorNode* nodeP   = (CorNode*) buf;
 
   if (nodeP == NULL)
@@ -252,6 +256,8 @@ CorNode* corTreeFloat(CorAlloc* kaP, const char* name, double value)
   nodeP->kind     = 0;
   nodeP->termId   = 0;
   nodeP->next     = NULL;
+  nodeP->value.head = NULL;                    // the whole value - the allocation is not zeroed (corAllocNoZero)
+  nodeP->value.tail = NULL;
   nodeP->value.f  = value;
 
   return nodeP;
@@ -274,7 +280,7 @@ CorNode* corTreeNull(CorAlloc* kaP, const char* name)
 {
   int     nameLen = (name == NULL)? 0 : strlen(name);
   int     bufLen  = sizeof(CorNode) + nameLen + 1;
-  char*   buf     = (kaP != NULL)? corAlloc(kaP, bufLen) : corTreeHeapAlloc(bufLen);
+  char*   buf     = (kaP != NULL)? corAllocNoZero(kaP, bufLen) : corTreeHeapAlloc(bufLen);
   CorNode* nodeP   = (CorNode*) buf;
 
   if (nodeP == NULL)
@@ -293,6 +299,8 @@ CorNode* corTreeNull(CorAlloc* kaP, const char* name)
   nodeP->kind   = 0;
   nodeP->termId = 0;
   nodeP->next   = NULL;
+  nodeP->value.head = NULL;                    // the whole value - the allocation is not zeroed (corAllocNoZero)
+  nodeP->value.tail = NULL;
 
   return nodeP;
 }
@@ -315,7 +323,7 @@ CorNode* corTreeBoolean(CorAlloc* kaP, const char* name, bool value)
 {
   int     nameLen = (name == NULL)? 0 : strlen(name);
   int     bufLen  = sizeof(CorNode) + nameLen + 1;
-  char*   buf     = (kaP != NULL)? corAlloc(kaP, bufLen) : corTreeHeapAlloc(bufLen);
+  char*   buf     = (kaP != NULL)? corAllocNoZero(kaP, bufLen) : corTreeHeapAlloc(bufLen);
   CorNode* nodeP   = (CorNode*) buf;
 
   if (nodeP == NULL)
@@ -334,6 +342,8 @@ CorNode* corTreeBoolean(CorAlloc* kaP, const char* name, bool value)
   nodeP->kind     = 0;
   nodeP->termId   = 0;
   nodeP->next     = NULL;
+  nodeP->value.head = NULL;                    // the whole value - the allocation is not zeroed (corAllocNoZero)
+  nodeP->value.tail = NULL;
   nodeP->value.b  = value;
 
   return nodeP;
