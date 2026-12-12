@@ -94,10 +94,13 @@ typedef struct CorBinTable
   int       hashSize;
 } CorBinTable;
 
+struct CorBinStringCache;
+
 typedef struct CorBinTables
 {
-  CorBinTable  namespaces;
-  CorBinTable  names;
+  CorBinTable                namespaces;
+  CorBinTable                names;
+  struct CorBinStringCache*  cacheP;     // the writer's: what it learned about each string (private, created on the first encode)
 } CorBinTables;
 
 
