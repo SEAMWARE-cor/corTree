@@ -237,13 +237,10 @@ void corTreeBinTablesRelease(CorBinTables* tablesP)
 
 // -----------------------------------------------------------------------------
 //
-// room - make sure n more bytes fit
+// roomGrow - the buffer grown so that n more bytes fit (room's slow path, out of line)
 //
-static bool room(CorBinBuffer* bP, int n)
+static __attribute__((noinline, cold)) bool roomGrow(CorBinBuffer* bP, int n)
 {
-  if (bP->len + n <= bP->size)
-    return true;
-
   //
   // In 64 bits, and refused past an int - CorBinBuffer's length is one. Doubled in an int, a buffer
   // past 1 GiB overflowed and this loop never ended
@@ -273,9 +270,20 @@ static bool room(CorBinBuffer* bP, int n)
 
 // -----------------------------------------------------------------------------
 //
+// room - make sure n more bytes fit; inline: nearly always they do
+//
+static inline bool room(CorBinBuffer* bP, int n)
+{
+  return (bP->len + n <= bP->size) ? true : roomGrow(bP, n);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // put - n bytes
 //
-static bool put(CorBinBuffer* bP, const void* p, int n)
+static inline bool put(CorBinBuffer* bP, const void* p, int n)
 {
   if (room(bP, n) == false)
     return false;
@@ -292,9 +300,13 @@ static bool put(CorBinBuffer* bP, const void* p, int n)
 //
 // putByte -
 //
-static bool putByte(CorBinBuffer* bP, uint8_t b)
+static inline bool putByte(CorBinBuffer* bP, uint8_t b)
 {
-  return put(bP, &b, 1);
+  if (room(bP, 1) == false)
+    return false;
+
+  bP->buf[bP->len++] = (char) b;
+  return true;
 }
 
 
@@ -386,25 +398,33 @@ static bool putLocal(CorBinBuffer* bP, const char* s, int len)
 
 // -----------------------------------------------------------------------------
 //
-// namespaceSplit - where an IRI's namespace ends (after its last '/', '#' or ':'), or 0 for no split
+// namespaceSplit - where an IRI's namespace ends (after its last '/', '#' or ':'), or 0 for no split; *lenP the length
 //
 // Only an IRI is split: something with "://", or a URN. A timestamp has ':' too, and splitting it
-// would only fill the table with dates.
+// would only fill the table with dates. One walk of the string: its length, the last separator and
+// the "://" all found on the way.
 //
-static int namespaceSplit(const char* s)
+static int namespaceSplit(const char* s, int* lenP)
 {
-  if ((strstr(s, "://") == NULL) && (strncmp(s, "urn:", 4) != 0))
-    return 0;
+  bool iri   = (strncmp(s, "urn:", 4) == 0);
+  int  split = 0;
+  int  i;
 
-  int split = 0;
-
-  for (int i = 0; s[i] != 0; i++)
+  for (i = 0; s[i] != 0; i++)
   {
-    if ((s[i] == '/') || (s[i] == '#') || (s[i] == ':'))
+    char c = s[i];
+
+    if ((c == '/') || (c == '#') || (c == ':'))
+    {
       split = i + 1;
+
+      if ((c == ':') && (s[i + 1] == '/') && (s[i + 2] == '/'))
+        iri = true;
+    }
   }
 
-  return split;
+  *lenP = i;
+  return (iri == true) ? split : 0;
 }
 
 
@@ -415,8 +435,16 @@ static int namespaceSplit(const char* s)
 //
 static bool putString(CorBinBuffer* bP, CorBinTables* tablesP, const char* s)
 {
-  int len   = strlen(s);
-  int split = (tablesP != NULL) ? namespaceSplit(s) : 0;
+  int len;
+  int split;
+
+  if (tablesP != NULL)
+    split = namespaceSplit(s, &len);
+  else
+  {
+    len   = strlen(s);
+    split = 0;
+  }
 
   if (split == 0)
     return putVarint(bP, NS_NONE) && putLocal(bP, s, len);
