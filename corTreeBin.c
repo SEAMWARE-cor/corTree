@@ -193,6 +193,8 @@ static void tableRelease(CorBinTable* tP)
 //
 bool corTreeBinTablesInit(CorBinTables* tablesP, int namespacesMax, int namesMax)
 {
+  tablesP->cacheP = NULL;
+
   return tableInit(&tablesP->namespaces, namespacesMax) && tableInit(&tablesP->names, namesMax);
 }
 
@@ -223,6 +225,9 @@ void corTreeBinTablesRelease(CorBinTables* tablesP)
 {
   tableRelease(&tablesP->namespaces);
   tableRelease(&tablesP->names);
+
+  if (tablesP->cacheP != NULL) free(tablesP->cacheP);
+  tablesP->cacheP = NULL;
 }
 
 
@@ -237,13 +242,10 @@ void corTreeBinTablesRelease(CorBinTables* tablesP)
 
 // -----------------------------------------------------------------------------
 //
-// room - make sure n more bytes fit
+// roomGrow - the buffer grown so that n more bytes fit (room's slow path, out of line)
 //
-static bool room(CorBinBuffer* bP, int n)
+static __attribute__((noinline, cold)) bool roomGrow(CorBinBuffer* bP, int n)
 {
-  if (bP->len + n <= bP->size)
-    return true;
-
   //
   // In 64 bits, and refused past an int - CorBinBuffer's length is one. Doubled in an int, a buffer
   // past 1 GiB overflowed and this loop never ended
@@ -273,9 +275,20 @@ static bool room(CorBinBuffer* bP, int n)
 
 // -----------------------------------------------------------------------------
 //
+// room - make sure n more bytes fit; inline: nearly always they do
+//
+static inline bool room(CorBinBuffer* bP, int n)
+{
+  return (bP->len + n <= bP->size) ? true : roomGrow(bP, n);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // put - n bytes
 //
-static bool put(CorBinBuffer* bP, const void* p, int n)
+static inline bool put(CorBinBuffer* bP, const void* p, int n)
 {
   if (room(bP, n) == false)
     return false;
@@ -292,9 +305,13 @@ static bool put(CorBinBuffer* bP, const void* p, int n)
 //
 // putByte -
 //
-static bool putByte(CorBinBuffer* bP, uint8_t b)
+static inline bool putByte(CorBinBuffer* bP, uint8_t b)
 {
-  return put(bP, &b, 1);
+  if (room(bP, 1) == false)
+    return false;
+
+  bP->buf[bP->len++] = (char) b;
+  return true;
 }
 
 
@@ -340,13 +357,50 @@ static int varintWrite(uint8_t* p, uint64_t v)
 
 // -----------------------------------------------------------------------------
 //
+// copySmall - memcpy, inline for the short strings a tree is made of: two overlapping loads, never past either end
+//
+static inline void copySmall(uint8_t* d, const char* s, int n)
+{
+  if (n > 16)
+    memcpy(d, s, n);
+  else if (n >= 8)
+  {
+    uint64_t a, b;
+
+    memcpy(&a, s, 8);
+    memcpy(&b, &s[n - 8], 8);
+    memcpy(d, &a, 8);
+    memcpy(&d[n - 8], &b, 8);
+  }
+  else if (n >= 4)
+  {
+    uint32_t a, b;
+
+    memcpy(&a, s, 4);
+    memcpy(&b, &s[n - 4], 4);
+    memcpy(d, &a, 4);
+    memcpy(&d[n - 4], &b, 4);
+  }
+  else
+  {
+    for (int i = 0; i < n; i++)
+      d[i] = (uint8_t) s[i];
+  }
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
 // putVarint -
 //
-static bool putVarint(CorBinBuffer* bP, uint64_t v)
+static inline bool putVarint(CorBinBuffer* bP, uint64_t v)
 {
-  uint8_t tmp[10];
+  if (room(bP, 10) == false)
+    return false;
 
-  return put(bP, tmp, varintWrite(tmp, v));
+  bP->len += varintWrite((uint8_t*) &bP->buf[bP->len], v);
+  return true;
 }
 
 
@@ -355,20 +409,31 @@ static bool putVarint(CorBinBuffer* bP, uint64_t v)
 //
 // putTerm - a core-term id: one byte, two, or the escape and two (the enum above)
 //
-static bool putTerm(CorBinBuffer* bP, uint16_t termId)
+static inline bool putTerm(CorBinBuffer* bP, uint16_t termId)
 {
   if (termId < TERM_TWO_BASE)
     return putByte(bP, (uint8_t) termId);
 
+  if (room(bP, 3) == false)                       // the bytes straight into the buffer: a local array would cost the caller a stack canary
+    return false;
+
+  uint8_t* p = (uint8_t*) &bP->buf[bP->len];
+
   if (termId < TERM_TWO_END)
   {
-    unsigned int v      = termId - TERM_TWO_BASE;
-    uint8_t      two[2] = { (uint8_t) (TERM_TWO_LEAD + (v >> 8)), (uint8_t) (v & 0xFF) };
-    return put(bP, two, 2);
+    unsigned int v = termId - TERM_TWO_BASE;
+
+    p[0]     = (uint8_t) (TERM_TWO_LEAD + (v >> 8));
+    p[1]     = (uint8_t) (v & 0xFF);
+    bP->len += 2;
+    return true;
   }
 
-  uint8_t v[3] = { TERM_ESCAPE, (uint8_t) (termId & 0xFF), (uint8_t) (termId >> 8) };
-  return put(bP, v, 3);
+  p[0]     = TERM_ESCAPE;
+  p[1]     = (uint8_t) (termId & 0xFF);
+  p[2]     = (uint8_t) (termId >> 8);
+  bP->len += 3;
+  return true;
 }
 
 
@@ -377,50 +442,63 @@ static bool putTerm(CorBinBuffer* bP, uint16_t termId)
 //
 // putLocal - varint length, the bytes, the NUL
 //
-static bool putLocal(CorBinBuffer* bP, const char* s, int len)
+static inline bool putLocal(CorBinBuffer* bP, const char* s, int len)
 {
-  return putVarint(bP, len) && put(bP, s, len) && putByte(bP, 0);
+  if (room(bP, 10 + len + 1) == false)
+    return false;
+
+  uint8_t* p = (uint8_t*) &bP->buf[bP->len];
+  int      n = varintWrite(p, (uint64_t) len);
+
+  copySmall(&p[n], s, len);
+  p[n + len] = 0;
+  bP->len += n + len + 1;
+
+  return true;
 }
 
 
 
 // -----------------------------------------------------------------------------
 //
-// namespaceSplit - where an IRI's namespace ends (after its last '/', '#' or ':'), or 0 for no split
+// namespaceSplit - where an IRI's namespace ends (after its last '/', '#' or ':'), or 0 for no split; *lenP the length
 //
 // Only an IRI is split: something with "://", or a URN. A timestamp has ':' too, and splitting it
-// would only fill the table with dates.
+// would only fill the table with dates. One walk of the string: its length, the last separator and
+// the "://" all found on the way.
 //
-static int namespaceSplit(const char* s)
+static int namespaceSplit(const char* s, int* lenP)
 {
-  if ((strstr(s, "://") == NULL) && (strncmp(s, "urn:", 4) != 0))
-    return 0;
+  bool iri   = (strncmp(s, "urn:", 4) == 0);
+  int  split = 0;
+  int  i;
 
-  int split = 0;
-
-  for (int i = 0; s[i] != 0; i++)
+  for (i = 0; s[i] != 0; i++)
   {
-    if ((s[i] == '/') || (s[i] == '#') || (s[i] == ':'))
+    char c = s[i];
+
+    if ((c == '/') || (c == '#') || (c == ':'))
+    {
       split = i + 1;
+
+      if ((c == ':') && (s[i + 1] == '/') && (s[i + 2] == '/'))
+        iri = true;
+    }
   }
 
-  return split;
+  *lenP = i;
+  return (iri == true) ? split : 0;
 }
 
 
 
 // -----------------------------------------------------------------------------
 //
-// putString - a string as namespace reference + local part
+// putStringNs - a string with a namespace part: a reference to it (a new one inline, and the table's next entry) + the local part.
+// Out of line: its buffer stays out of the callers' frames.
 //
-static bool putString(CorBinBuffer* bP, CorBinTables* tablesP, const char* s)
+static __attribute__((noinline)) bool putStringNs(CorBinBuffer* bP, CorBinTables* tablesP, const char* s, int len, int split)
 {
-  int len   = strlen(s);
-  int split = (tablesP != NULL) ? namespaceSplit(s) : 0;
-
-  if (split == 0)
-    return putVarint(bP, NS_NONE) && putLocal(bP, s, len);
-
   char ns[split + 1];
 
   memcpy(ns, s, split);
@@ -445,10 +523,308 @@ static bool putString(CorBinBuffer* bP, CorBinTables* tablesP, const char* s)
 
 // -----------------------------------------------------------------------------
 //
+// putString - a string not in the cache: its namespace part (table permitting) and its local part.
+// Out of line: only long strings and first sightings come here, and its &len would give nodeEncode a stack canary.
+//
+static __attribute__((noinline)) bool putString(CorBinBuffer* bP, CorBinTables* tablesP, const char* s)
+{
+  int len;
+  int split;
+
+  if (tablesP != NULL)
+    split = namespaceSplit(s, &len);
+  else
+  {
+    len   = strlen(s);
+    split = 0;
+  }
+
+  if (split == 0)
+    return putVarint(bP, NS_NONE) && putLocal(bP, s, len);
+
+  return putStringNs(bP, tablesP, s, len, split);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// CorBinStringCache - the writer's memory of the strings it has written on these tables
+//
+// Without it, every name costs two hashes and two strcmps (the core-term callback, then the names table)
+// and every string value a hash (the core-term callback) and a walk (its namespace split). One fast hash
+// over the string now finds all of it: its core-term id as a name and as a value, its names-table index,
+// its namespace split and that namespace's index - each asked once and kept. Direct-mapped, a line an
+// entry, two ways a set: a miss replaces the way not hit last, and the string it held is asked again when it
+// comes back. Entries never move - a caller may hold one while it looks up another.
+//
+// What is kept is what the tables say, and the tables only grow: an index found stays right. The name's
+// core-term id is kept only for a node that carries no termId of its own - a classified node is the
+// codec's to answer (nameTermId reads it), an unclassified one's answer depends on the name alone.
+//
+enum
+{
+  CACHE_SET_BITS    = 7,       // 128 sets of 2 ways
+  CACHE_ENTRIES     = 2 << CACHE_SET_BITS,
+  CACHE_STRING_MAX  = 39,      // longer strings are not cached
+  KNOWN_NAME_TERM   = 0x01,
+  KNOWN_VALUE_TERM  = 0x02,
+  KNOWN_NAME_INDEX  = 0x04,
+  KNOWN_NS_INDEX    = 0x08
+};
+
+typedef struct CacheEntry
+{
+  uint64_t  hash;              // 0: empty
+  int32_t   nameIndex;         // the names-table index, -1: not in it
+  int32_t   nsIndex;           // the namespace-table index of s[0..split), -1: not in it
+  uint16_t  nameTerm;
+  uint16_t  valueTerm;
+  uint8_t   len;
+  uint8_t   split;             // namespaceSplit's answer
+  uint8_t   known;             // KNOWN_*: which of the above have been asked
+  uint8_t   victim;            // in a set's first way only: the way a miss replaces (the one not hit last)
+  char      s[CACHE_STRING_MAX + 1];
+} CacheEntry;                  // 64 bytes
+
+typedef struct CorBinStringCache
+{
+  CacheEntry  entry[CACHE_ENTRIES];
+  char        slack[16];       // a string is copied out in 8-byte words: the last entry's last word reads into this
+} CorBinStringCache;
+
+
+
+// -----------------------------------------------------------------------------
+//
+// stringHash - eight bytes a step, the tail as one more (overlapping) load - no byte loop; never 0 (0 marks an
+// empty entry). The length goes in first: strings of different lengths that share their bytes hash apart.
+//
+static inline uint64_t load64(const char* p) { uint64_t w; memcpy(&w, p, 8); return w; }
+static inline uint64_t load32(const char* p) { uint32_t w; memcpy(&w, p, 4); return w; }
+
+static inline uint64_t mix(uint64_t h, uint64_t w)
+{
+  h = (h ^ w) * 0xFF51AFD7ED558CCDull;
+  return h ^ (h >> 32);
+}
+
+static inline uint64_t stringHash(const char* s, int len)
+{
+  uint64_t h = 0x9E3779B97F4A7C15ull ^ (uint64_t) len;
+
+  if (len >= 8)
+  {
+    int i = 0;
+
+    for (; i + 8 <= len; i += 8)
+      h = mix(h, load64(&s[i]));
+
+    if (i < len)
+      h = mix(h, load64(&s[len - 8]));
+  }
+  else if (len >= 4)
+    h = mix(h, (load32(s) << 32) | load32(&s[len - 4]));
+  else if (len > 0)
+    h = mix(h, (uint64_t) (uint8_t) s[0] | ((uint64_t) (uint8_t) s[len / 2] << 8) | ((uint64_t) (uint8_t) s[len - 1] << 16));
+
+  return h | 1;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// stringEqual - n bytes, the same overlapping loads (n is a cached string's length, at most CACHE_STRING_MAX)
+//
+static inline bool stringEqual(const char* a, const char* b, int n)
+{
+  if (n >= 8)
+  {
+    int i = 0;
+
+    for (; i + 8 <= n; i += 8)
+    {
+      if (load64(&a[i]) != load64(&b[i]))
+        return false;
+    }
+
+    return (i == n) || (load64(&a[n - 8]) == load64(&b[n - 8]));
+  }
+
+  if (n >= 4)
+    return (load32(a) == load32(b)) && (load32(&a[n - 4]) == load32(&b[n - 4]));
+
+  for (int i = 0; i < n; i++)
+  {
+    if (a[i] != b[i])
+      return false;
+  }
+
+  return true;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// cacheFill - a new string into an entry (out of line: the miss path's locals stay out of the hit path's frame)
+//
+static __attribute__((noinline)) CacheEntry* cacheFill(CacheEntry* eP, const char* s, int len, uint64_t h)
+{
+  int splitLen;
+
+  eP->hash  = h;
+  eP->len   = (uint8_t) len;
+  eP->split = (uint8_t) namespaceSplit(s, &splitLen);
+  eP->known = 0;
+  memcpy(eP->s, s, len + 1);
+
+  return eP;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// cacheGet - the string's entry, filled with its length, split and copy if new; NULL: not cached.
+// keepP: an entry still in use (the node's name, written after its value is looked up) - not replaced.
+//
+static inline CacheEntry* cacheGet(CorBinTables* tablesP, const char* s, CacheEntry* keepP)
+{
+  int len = strlen(s);
+
+  if (len > CACHE_STRING_MAX)
+    return NULL;
+
+  if (tablesP->cacheP == NULL)
+  {
+    tablesP->cacheP = calloc(1, sizeof(CorBinStringCache));
+    if (tablesP->cacheP == NULL)
+      return NULL;
+  }
+
+  uint64_t    h    = stringHash(s, len);
+  CacheEntry* setP = &tablesP->cacheP->entry[((h * 0x9E3779B97F4A7C15ull) >> (64 - CACHE_SET_BITS)) * 2];   // a product's top bits depend on all of h's
+
+  for (int way = 0; way < 2; way++)
+  {
+    CacheEntry* wP = &setP[way];
+
+    if ((wP->hash == h) && (wP->len == len) && (stringEqual(wP->s, s, len) == true))
+    {
+      setP->victim = (uint8_t) (1 - way);
+      return wP;
+    }
+  }
+
+  int         way = setP->victim;
+  CacheEntry* eP  = &setP[way];
+
+  if (eP == keepP)
+  {
+    way = 1 - way;
+    eP  = &setP[way];
+  }
+
+  setP->victim = (uint8_t) (1 - way);
+
+  return cacheFill(eP, s, len, h);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// putLocalCopy - a local part from a cache entry: its length, its bytes and the terminating NUL, copied
+// in 8-byte words (the entry holds the NUL; the buffer gets room for the last word's overshoot)
+//
+static inline bool putLocalCopy(CorBinBuffer* bP, const char* s, int len, uint64_t nsCode)
+{
+  if (room(bP, 20 + len + 8) == false)
+    return false;
+
+  uint8_t* p = (uint8_t*) &bP->buf[bP->len];
+  int      n = varintWrite(p, nsCode);
+
+  n += varintWrite(&p[n], (uint64_t) len);
+
+  for (int i = 0; i <= len; i += 8)
+    memcpy(&p[n + i], &s[i], 8);
+
+  bP->len += n + len + 1;
+  return true;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// nsIndexLearn - the namespace part's table index, into the entry (out of line: its buffer stays out of nodeEncode's frame)
+//
+static __attribute__((noinline)) void nsIndexLearn(CorBinTables* tablesP, CacheEntry* eP)
+{
+  char ns[CACHE_STRING_MAX + 1];
+
+  memcpy(ns, eP->s, eP->split);
+  ns[eP->split] = 0;
+
+  eP->nsIndex  = tableLookup(&tablesP->namespaces, ns);
+  eP->known   |= KNOWN_NS_INDEX;
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// putStringCached - putString, for a string with a cache entry
+//
+static bool putStringCached(CorBinBuffer* bP, CorBinTables* tablesP, CacheEntry* eP)
+{
+  int split = eP->split;
+
+  if (split == 0)
+    return putLocalCopy(bP, eP->s, eP->len, NS_NONE);
+
+  if ((eP->known & KNOWN_NS_INDEX) == 0)
+    nsIndexLearn(tablesP, eP);
+
+  if (eP->nsIndex >= 0)
+    return putLocalCopy(bP, &eP->s[split], eP->len - split, NS_INDEX_BASE + eP->nsIndex);
+
+  //
+  // A namespace not in the table: the plain path adds it (or, the table full, sends the string whole) - the
+  // next time it is looked up again
+  //
+  eP->known &= ~KNOWN_NS_INDEX;
+  return putString(bP, tablesP, eP->s);
+}
+
+
+
+// -----------------------------------------------------------------------------
+//
+// EncodeContext - what every level of one encode shares: one argument down the recursion, not four
+//
+typedef struct EncodeContext
+{
+  const CorBinCodec*  codecP;
+  CorBinTables*       tablesP;
+  CorBinBuffer*       bP;
+  CorNode*            foldedP;       // objectKind's answer - copied out at once, the next level reuses it
+} EncodeContext;
+
+
+
+// -----------------------------------------------------------------------------
+//
 // nodeEncode -
 //
-static bool nodeEncode(CorNode* nodeP, const CorBinCodec* codecP, CorBinTables* tablesP, CorBinBuffer* bP, bool inArray)
+static bool nodeEncode(CorNode* nodeP, EncodeContext* ctxP, bool inArray)
 {
+  const CorBinCodec* codecP  = ctxP->codecP;
+  CorBinTables*      tablesP = ctxP->tablesP;
+  CorBinBuffer*      bP      = ctxP->bP;
   uint8_t  type      = (uint8_t) nodeP->type;
   uint8_t  flags     = 0;
   uint16_t valueTerm = 0;
@@ -461,6 +837,8 @@ static bool nodeEncode(CorNode* nodeP, const CorBinCodec* codecP, CorBinTables* 
   uint8_t  nameMode  = NAME_NONE;
   uint16_t nameTerm  = 0;
   int      nameIndex = -1;
+  CacheEntry* nameP  = NULL;
+  CacheEntry* valueP = NULL;
 
   if ((inArray == false) && (nodeP->name != NULL))
   {
@@ -468,14 +846,39 @@ static bool nodeEncode(CorNode* nodeP, const CorBinCodec* codecP, CorBinTables* 
     // Only through the callback: node->termId is the user's, and opaque here - corNgsild keeps a
     // "not a core term" marker in it (0x8000), which as an id on the wire would be nonsense
     //
+    nameP = (tablesP != NULL) ? cacheGet(tablesP, nodeP->name, NULL) : NULL;
+
     if ((codecP != NULL) && (codecP->nameTermId != NULL))
-      nameTerm = codecP->nameTermId(nodeP);
+    {
+      if ((nameP == NULL) || (nodeP->termId != 0))
+        nameTerm = codecP->nameTermId(nodeP);
+      else
+      {
+        if ((nameP->known & KNOWN_NAME_TERM) == 0)
+        {
+          nameP->nameTerm  = codecP->nameTermId(nodeP);
+          nameP->known    |= KNOWN_NAME_TERM;
+        }
+        nameTerm = nameP->nameTerm;
+      }
+    }
 
     if ((nameTerm != 0) && (codecP != NULL) && (codecP->termName != NULL))
       nameMode = NAME_TERM;
     else
     {
-      nameIndex = (tablesP != NULL) ? tableLookup(&tablesP->names, nodeP->name) : -1;
+      if (nameP != NULL)
+      {
+        if ((nameP->known & KNOWN_NAME_INDEX) == 0)
+        {
+          nameP->nameIndex  = tableLookup(&tablesP->names, nodeP->name);
+          nameP->known     |= KNOWN_NAME_INDEX;
+        }
+        nameIndex = nameP->nameIndex;
+      }
+      else
+        nameIndex = (tablesP != NULL) ? tableLookup(&tablesP->names, nodeP->name) : -1;
+
       nameMode  = (nameIndex >= 0) ? NAME_INDEX : NAME_NEW;
     }
   }
@@ -501,14 +904,31 @@ static bool nodeEncode(CorNode* nodeP, const CorBinCodec* codecP, CorBinTables* 
     break;
 
   case CorString:
+    valueP = (tablesP != NULL) ? cacheGet(tablesP, nodeP->value.s, nameP) : NULL;
+
     if ((codecP != NULL) && (codecP->valueTermId != NULL) && (codecP->termName != NULL))
-      valueTerm = codecP->valueTermId(nodeP->value.s);
+    {
+      if (valueP == NULL)
+        valueTerm = codecP->valueTermId(nodeP->value.s);
+      else
+      {
+        if ((valueP->known & KNOWN_VALUE_TERM) == 0)
+        {
+          valueP->valueTerm  = codecP->valueTermId(nodeP->value.s);
+          valueP->known     |= KNOWN_VALUE_TERM;
+        }
+        valueTerm = valueP->valueTerm;
+      }
+    }
     flags = (valueTerm != 0) ? STRING_TERM : 0;
     break;
 
   case CorObject:
     if ((codecP != NULL) && (codecP->objectKind != NULL))
-      kind = codecP->objectKind(nodeP, &foldedP) & 0x0F;
+    {
+      kind    = codecP->objectKind(nodeP, &ctxP->foldedP) & 0x0F;   // through the context: a local's address would cost every node a stack canary
+      foldedP = ctxP->foldedP;
+    }
     flags = (kind < KIND_BYTE) ? kind : KIND_BYTE;
     break;
 
@@ -537,11 +957,14 @@ static bool nodeEncode(CorNode* nodeP, const CorBinCodec* codecP, CorBinTables* 
   }
   else if (nameMode == NAME_NEW)
   {
-    if (putString(bP, tablesP, nodeP->name) == false)
+    if (((nameP != NULL) ? putStringCached(bP, tablesP, nameP) : putString(bP, tablesP, nodeP->name)) == false)
       return false;
 
-    if (tablesP != NULL)
-      tableAdd(&tablesP->names, nodeP->name, strlen(nodeP->name));
+    if ((tablesP != NULL) && (tableAdd(&tablesP->names, nodeP->name, strlen(nodeP->name)) == true) && (nameP != NULL))
+    {
+      nameP->nameIndex  = tablesP->names.count - 1;
+      nameP->known     |= KNOWN_NAME_INDEX;
+    }
   }
 
   //
@@ -558,17 +981,26 @@ static bool nodeEncode(CorNode* nodeP, const CorBinCodec* codecP, CorBinTables* 
     return true;
 
   case CorFloat:
+    if (room(bP, 8) == false)
+      return false;
+
     if (flags == FLOAT_32)
     {
       float f = (float) nodeP->value.f;
-      return put(bP, &f, 4);
+
+      memcpy(&bP->buf[bP->len], &f, 4);         // a fixed-size memcpy is a store - f stays a register
+      bP->len += 4;
+      return true;
     }
-    return put(bP, &nodeP->value.f, 8);
+
+    memcpy(&bP->buf[bP->len], &nodeP->value.f, 8);
+    bP->len += 8;
+    return true;
 
   case CorString:
     if (valueTerm != 0)
       return putTerm(bP, valueTerm);
-    return putString(bP, tablesP, nodeP->value.s);
+    return (valueP != NULL) ? putStringCached(bP, tablesP, valueP) : putString(bP, tablesP, nodeP->value.s);
 
   case CorObject:
   case CorArray:
@@ -587,7 +1019,7 @@ static bool nodeEncode(CorNode* nodeP, const CorBinCodec* codecP, CorBinTables* 
         if (childP == foldedP)
           continue;
 
-        if (nodeEncode(childP, codecP, tablesP, bP, nodeP->type == CorArray) == false)
+        if (nodeEncode(childP, ctxP, nodeP->type == CorArray) == false)
           return false;
       }
 
@@ -620,7 +1052,9 @@ static bool nodeEncode(CorNode* nodeP, const CorBinCodec* codecP, CorBinTables* 
 //
 bool corTreeBinEncode(CorNode* treeP, const CorBinCodec* codecP, CorBinTables* tablesP, CorBinBuffer* outP)
 {
-  return nodeEncode(treeP, codecP, tablesP, outP, false);
+  EncodeContext ctx = { codecP, tablesP, outP, NULL };
+
+  return nodeEncode(treeP, &ctx, false);
 }
 
 
