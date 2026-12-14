@@ -286,23 +286,6 @@ static inline bool room(CorBinBuffer* bP, int n)
 
 // -----------------------------------------------------------------------------
 //
-// put - n bytes
-//
-static inline bool put(CorBinBuffer* bP, const void* p, int n)
-{
-  if (room(bP, n) == false)
-    return false;
-
-  memcpy(&bP->buf[bP->len], p, n);
-  bP->len += n;
-
-  return true;
-}
-
-
-
-// -----------------------------------------------------------------------------
-//
 // putByte -
 //
 static inline bool putByte(CorBinBuffer* bP, uint8_t b)
