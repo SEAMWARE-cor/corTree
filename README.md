@@ -71,7 +71,7 @@ coraine's doc/plugin-architecture.md, "The CorNode layout".
 | | |
 |---|---|
 | build | `corTreeObject`, `corTreeArray`, `corTreeString`, `corTreeInteger`, `corTreeFloat`, `corTreeBoolean`, `corTreeNull` |
-| edit | `corTreeChildAdd`, `corTreeChildAddSorted`, `corTreeChildAddSortedReverse`, `corTreeChildPrepend`, `corTreeChildRemove`, `corTreeChildMove`, `corTreeChildReplace`, `corTreeChildAddOrReplace`, `corTreeNodeDecouple` |
+| edit | `corTreeChildAdd`, `corTreeChildAddSorted`, `corTreeChildAddSortedReverse`, `corTreeChildPrepend`, `corTreeChildRemove`, `corTreeChildMove`, `corTreeChildReplace`, `corTreeChildAddOrReplace`, `corTreeNodeDecouple`, `corTreeDuplicateMembersRemove` |
 | find | `corTreeLookup`, `corTreeLookupWithStrcmp`, `corTreeNavigate`, `corTreeNavigate2`, `corTreeStringSiblingFind`, `corTreeStringValueLookupInArray`, `corTreeChildCount` |
 | copy, free | `corTreeClone`, `corTreeCloneMarked`, `corTreeNodeCopy`, `corTreeFree` |
 | sort | `corTreeSort`, `corTreeArraySort`, `corTreeNodeCompare`, `corTreeStringArraySort`, `corTreeStringArraySortedInsert` |
