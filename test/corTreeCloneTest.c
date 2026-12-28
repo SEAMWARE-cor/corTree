@@ -18,6 +18,7 @@
 #define TREE "{s:text,e:-,i:-5,f:0.25,t:true,n:null,a:[1,[2,{x:3}]],o:{p:{}}}"
 
 
+#if defined(__linux__)    // mocks
 static int left = 0;                    // blocks until malloc fails
 
 static void* mallocUntil(size_t size)
@@ -29,6 +30,7 @@ static void* callocUntil(size_t n, size_t size)
 {
   return (left-- > 0) ? __real_calloc(n, size) : NULL;
 }
+#endif  // mocks
 
 
 static void cloneCheck(CorAlloc* kaP)
@@ -93,6 +95,7 @@ COR_TEST(noType)
 }
 
 
+#if defined(__linux__)    // mocks
 COR_TEST(outOfMemory)                                                   // at every allocation in turn; valgrind sees what is not freed
 {
   const char* treeV[] = { "{a:1,b:[2,3],c:{d:4}}", "[1,[2],{a:b}]", "x" };
@@ -162,6 +165,7 @@ COR_TEST(noRoomInTheAllocator)
     }
   }
 }
+#endif  // mocks
 
 
 static int marked = 0;

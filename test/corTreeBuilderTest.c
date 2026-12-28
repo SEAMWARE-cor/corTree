@@ -14,6 +14,7 @@
 #include "testTree.h"                   // testTree, testText
 
 
+#if defined(__linux__)    // mocks
 static void* noMemory(size_t size)
 {
   (void) size;
@@ -33,6 +34,7 @@ static void* noMemoryZeroed(size_t n, size_t size)
   (void) size;
   return NULL;
 }
+#endif  // mocks
 
 
 static void nodesCheck(CorAlloc* kaP)
@@ -85,6 +87,7 @@ COR_TEST(noName)
 }
 
 
+#if defined(__linux__)    // mocks
 COR_TEST(outOfMemory)
 {
   static char name[2001];                                               // over 1024 bytes: malloc's, not the tree heap's
@@ -136,6 +139,7 @@ COR_TEST(noRoomForALongName)                                            // a nam
   COR_CHECK(corTreeString(&ka, name, "a") == NULL);
   COR_CHECK(corTreeString(NULL, name, "a") == NULL);
 }
+#endif  // mocks
 
 
 COR_TEST(childRemove)

@@ -539,6 +539,7 @@ COR_TEST(longNamespaceOnASmallStack)                                    // a cor
 }
 
 
+#if defined(__linux__)    // mocks
 static int left = 0;                                                    // blocks until there is no memory
 
 static void* mallocUntil(size_t size)           { return (left-- > 0) ? __real_malloc(size) : NULL; }
@@ -677,6 +678,7 @@ COR_TEST(noRoomForATermOrAnIndex)                                       // nothi
   corTreeBinTablesRelease(&tables);
   allocEnd();
 }
+#endif  // mocks
 
 
 //
@@ -738,6 +740,7 @@ COR_TEST(equalHashes)                                                   // two s
 }
 
 
+#if defined(__linux__)    // mocks
 static size_t asked = 0;
 
 static void* reallocAsked(void* p, size_t size)
@@ -815,6 +818,7 @@ COR_TEST(noRoomToDecode)
   free(buf.buf);
   allocEnd();
 }
+#endif  // mocks
 
 
 COR_TEST(noString)                                                      // corTreeString(kaP, name, NULL): travels as null

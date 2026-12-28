@@ -145,6 +145,7 @@ COR_TEST(byMalloc)
 }
 
 
+#if defined(__linux__)    // mocks
 static int    mapCalls = 0;
 static size_t mapMax   = 0;                                             // mmap: refused above this; 0: always
 
@@ -207,3 +208,4 @@ COR_TEST(noThreadExitHook)
   COR_CHECK(blockP != NULL);
   corTreeHeapFree(blockP);
 }
+#endif  // mocks
