@@ -149,7 +149,9 @@ extern void corTreeBinTablesRelease(CorBinTables* tablesP);
 //
 // corTreeBinEncode - append a tree to a buffer
 //
-// tablesP: NULL for no tables at all (every string inline). Returns false only when out of memory.
+// tablesP: NULL for no tables at all (every string inline). Returns false when out of memory, past 2 GiB, or for a
+// tree nested deeper than corTreeBinDecode reads (256 containers in the top one). A string node without a string (NULL)
+// travels as null.
 //
 extern bool corTreeBinEncode(CorNode* treeP, const CorBinCodec* codecP, CorBinTables* tablesP, CorBinBuffer* outP);
 
@@ -159,7 +161,7 @@ extern bool corTreeBinEncode(CorNode* treeP, const CorBinCodec* codecP, CorBinTa
 //
 // corTreeBinDecode - a tree, out of a buffer
 //
-// Allocates the nodes from kaP (NULL: malloc); names and values point into buf, which must outlive
+// Allocates the nodes from kaP (NULL: malloc - and nothing frees them, on an error either: an allocator is the way); names and values point into buf, which must outlive
 // the tree. tablesP must be the reader's mirror of the tables the writer used (or NULL if it used
 // none). NULL on any malformed input, with *errorP saying what - the decoder never reads past
 // buf + len.

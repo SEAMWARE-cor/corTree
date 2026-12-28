@@ -136,9 +136,9 @@ CorNode* corTreeString(CorAlloc* kaP, const char* name, const char* value)
   {
     //
     // Assuming the error is due to too long string
-    // This also prevents an infinite recursion as in the second call, bufLen is quite small
+    // The VALUE's length: it is short in the second call. Were a long name to count, that call would call again, for ever
     //
-    if (bufLen > 16 * 1024)
+    if (valueLen > 16 * 1024)
     {
       return corTreeString(kaP, name, "too big string");
     }

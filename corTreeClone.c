@@ -16,6 +16,7 @@
 #include "corAlloc/CorAlloc.h"             // CorAlloc
 #include "corTree/CorNode.h"               // CorNode
 #include "corTree/corTreeBuilder.h"            // corTreeString, corTreeArray, corTreeFloat, ...
+#include "corTree/corTreeFree.h"               // corTreeFree
 #include "corTree/corTreeHeap.h"               // corTreeHeapAlloc
 #include "corTree/corTreeClone.h"              // Own Interface
 
@@ -60,7 +61,10 @@ static CorNode* heapClone(CorNode* nodeP)
       CorNode* cloneP = heapClone(itemP);
 
       if (cloneP == NULL)
+      {
+        corTreeFree(copyP);
         return NULL;
+      }
 
       corTreeChildAdd(copyP, cloneP);
     }
@@ -190,7 +194,11 @@ CorNode* corTreeCloneMarked(CorAlloc* kaP, CorNode* nodeP, unsigned char mask, C
     CorNode* cloneP = corTreeCloneMarked(kaP, itemP, mask, fn, ctx);
 
     if (cloneP == NULL)
+    {
+      if (kaP == NULL)                                       // on the tree heap: what is cloned so far is the caller's no more
+        corTreeFree(newNodeP);
       return NULL;
+    }
 
     corTreeChildAdd(newNodeP, cloneP);
   }

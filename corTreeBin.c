@@ -60,6 +60,12 @@ enum
   NS_INDEX_BASE     = 2         // 2 + an index into the namespace table
 };
 
+enum
+{
+  NAMESPACE_MAX     = 1024,     // the writer's: a string whose namespace part is longer goes whole
+  DEPTH_MAX         = 256       // containers inside the top node's: neither written nor read deeper
+};
+
 //
 // A core-term id - the first byte says how long it is:
 //   0x00-0xEF            the id itself: 0-239, one byte
@@ -193,7 +199,7 @@ static void tableRelease(CorBinTable* tP)
 //
 bool corTreeBinTablesInit(CorBinTables* tablesP, int namespacesMax, int namesMax)
 {
-  tablesP->cacheP = NULL;
+  memset(tablesP, 0, sizeof(CorBinTables));          // all of it: corTreeBinTablesRelease is right after a failed init too
 
   return tableInit(&tablesP->namespaces, namespacesMax) && tableInit(&tablesP->names, namesMax);
 }
@@ -279,7 +285,7 @@ static __attribute__((noinline, cold)) bool roomGrow(CorBinBuffer* bP, int n)
 //
 static inline bool room(CorBinBuffer* bP, int n)
 {
-  return (bP->len + n <= bP->size) ? true : roomGrow(bP, n);
+  return (n <= bP->size - bP->len) ? true : roomGrow(bP, n);     // never len + n: past an int it is negative, and "fits"
 }
 
 
@@ -447,7 +453,8 @@ static inline bool putLocal(CorBinBuffer* bP, const char* s, int len)
 // namespaceSplit - where an IRI's namespace ends (after its last '/', '#' or ':'), or 0 for no split; *lenP the length
 //
 // Only an IRI is split: something with "://", or a URN. A timestamp has ':' too, and splitting it
-// would only fill the table with dates. One walk of the string: its length, the last separator and
+// would only fill the table with dates. Nor is a namespace longer than NAMESPACE_MAX - putStringNs has it
+// on the stack, which can be a coroutine's, and the length is the sender's to choose. One walk of the string: its length, the last separator and
 // the "://" all found on the way.
 //
 static int namespaceSplit(const char* s, int* lenP)
@@ -470,7 +477,7 @@ static int namespaceSplit(const char* s, int* lenP)
   }
 
   *lenP = i;
-  return (iri == true) ? split : 0;
+  return ((iri == true) && (split <= NAMESPACE_MAX)) ? split : 0;
 }
 
 
@@ -482,7 +489,7 @@ static int namespaceSplit(const char* s, int* lenP)
 //
 static __attribute__((noinline)) bool putStringNs(CorBinBuffer* bP, CorBinTables* tablesP, const char* s, int len, int split)
 {
-  char ns[split + 1];
+  char ns[NAMESPACE_MAX + 1];
 
   memcpy(ns, s, split);
   ns[split] = 0;
@@ -638,13 +645,7 @@ static inline bool stringEqual(const char* a, const char* b, int n)
   if (n >= 4)
     return (load32(a) == load32(b)) && (load32(&a[n - 4]) == load32(&b[n - 4]));
 
-  for (int i = 0; i < n; i++)
-  {
-    if (a[i] != b[i])
-      return false;
-  }
-
-  return true;
+  return (n == 0) || ((a[0] == b[0]) && (a[n / 2] == b[n / 2]) && (a[n - 1] == b[n - 1]));      // 1-3 bytes: these are all of them
 }
 
 
@@ -671,9 +672,11 @@ static __attribute__((noinline)) CacheEntry* cacheFill(CacheEntry* eP, const cha
 // -----------------------------------------------------------------------------
 //
 // cacheGet - the string's entry, filled with its length, split and copy if new; NULL: not cached.
-// keepP: an entry still in use (the node's name, written after its value is looked up) - not replaced.
 //
-static inline CacheEntry* cacheGet(CorBinTables* tablesP, const char* s, CacheEntry* keepP)
+// The entry returned last is never the one replaced: its set's victim is the other way. So a node's name and value, looked up
+// one after the other, can both be held.
+//
+static inline CacheEntry* cacheGet(CorBinTables* tablesP, const char* s)
 {
   int len = strlen(s);
 
@@ -703,12 +706,6 @@ static inline CacheEntry* cacheGet(CorBinTables* tablesP, const char* s, CacheEn
 
   int         way = setP->victim;
   CacheEntry* eP  = &setP[way];
-
-  if (eP == keepP)
-  {
-    way = 1 - way;
-    eP  = &setP[way];
-  }
 
   setP->victim = (uint8_t) (1 - way);
 
@@ -795,6 +792,7 @@ typedef struct EncodeContext
   CorBinTables*       tablesP;
   CorBinBuffer*       bP;
   CorNode*            foldedP;       // objectKind's answer - copied out at once, the next level reuses it
+  int                 depth;         // of the node being written
 } EncodeContext;
 
 
@@ -808,7 +806,7 @@ static bool nodeEncode(CorNode* nodeP, EncodeContext* ctxP, bool inArray)
   const CorBinCodec* codecP  = ctxP->codecP;
   CorBinTables*      tablesP = ctxP->tablesP;
   CorBinBuffer*      bP      = ctxP->bP;
-  uint8_t  type      = (uint8_t) nodeP->type;
+  CorValueType type  = nodeP->type;
   uint8_t  flags     = 0;
   uint16_t valueTerm = 0;
   uint8_t  kind      = 0;
@@ -823,13 +821,16 @@ static bool nodeEncode(CorNode* nodeP, EncodeContext* ctxP, bool inArray)
   CacheEntry* nameP  = NULL;
   CacheEntry* valueP = NULL;
 
+  if ((type == CorString) && (nodeP->value.s == NULL))       // corTreeString(kaP, name, NULL): no value, null on the wire
+    type = CorNull;
+
   if ((inArray == false) && (nodeP->name != NULL))
   {
     //
     // Only through the callback: node->termId is the user's, and opaque here - corNgsild keeps a
     // "not a core term" marker in it (0x8000), which as an id on the wire would be nonsense
     //
-    nameP = (tablesP != NULL) ? cacheGet(tablesP, nodeP->name, NULL) : NULL;
+    nameP = (tablesP != NULL) ? cacheGet(tablesP, nodeP->name) : NULL;
 
     if ((codecP != NULL) && (codecP->nameTermId != NULL))
     {
@@ -869,7 +870,7 @@ static bool nodeEncode(CorNode* nodeP, EncodeContext* ctxP, bool inArray)
   //
   // The value's flags
   //
-  switch (nodeP->type)
+  switch (type)
   {
   case CorInt:
     flags = ((nodeP->value.i >= 0) && (nodeP->value.i < INT_VARINT)) ? (uint8_t) nodeP->value.i : INT_VARINT;
@@ -887,7 +888,7 @@ static bool nodeEncode(CorNode* nodeP, EncodeContext* ctxP, bool inArray)
     break;
 
   case CorString:
-    valueP = (tablesP != NULL) ? cacheGet(tablesP, nodeP->value.s, nameP) : NULL;
+    valueP = (tablesP != NULL) ? cacheGet(tablesP, nodeP->value.s) : NULL;
 
     if ((codecP != NULL) && (codecP->valueTermId != NULL) && (codecP->termName != NULL))
     {
@@ -919,7 +920,7 @@ static bool nodeEncode(CorNode* nodeP, EncodeContext* ctxP, bool inArray)
     break;
   }
 
-  if (putByte(bP, type | (nameMode << TAG_NAME_SHIFT) | (flags << TAG_FLAGS_SHIFT)) == false)
+  if (putByte(bP, (uint8_t) type | (nameMode << TAG_NAME_SHIFT) | (flags << TAG_FLAGS_SHIFT)) == false)
     return false;
 
   if ((nodeP->type == CorObject) && (flags == KIND_BYTE) && (putByte(bP, kind) == false))
@@ -953,7 +954,7 @@ static bool nodeEncode(CorNode* nodeP, EncodeContext* ctxP, bool inArray)
   //
   // The value
   //
-  switch (nodeP->type)
+  switch (type)
   {
   case CorInt:
     if (flags == INT_VARINT)
@@ -995,6 +996,9 @@ static bool nodeEncode(CorNode* nodeP, EncodeContext* ctxP, bool inArray)
       if (putByte(bP, 0) == false)
         return false;
 
+      if ((++ctxP->depth > DEPTH_MAX) && (nodeP->value.head != NULL))   // the reader would refuse it
+        return false;
+
       int lenAt = bP->len - 1;
 
       for (CorNode* childP = nodeP->value.head; childP != NULL; childP = childP->next)
@@ -1019,6 +1023,7 @@ static bool nodeEncode(CorNode* nodeP, EncodeContext* ctxP, bool inArray)
       }
 
       varintWrite((uint8_t*) &bP->buf[lenAt], childBytes);
+      --ctxP->depth;
     }
     return true;
 
@@ -1035,7 +1040,7 @@ static bool nodeEncode(CorNode* nodeP, EncodeContext* ctxP, bool inArray)
 //
 bool corTreeBinEncode(CorNode* treeP, const CorBinCodec* codecP, CorBinTables* tablesP, CorBinBuffer* outP)
 {
-  EncodeContext ctx = { codecP, tablesP, outP, NULL };
+  EncodeContext ctx = { codecP, tablesP, outP, NULL, 0 };
 
   return nodeEncode(treeP, &ctx, false);
 }
@@ -1280,7 +1285,7 @@ static CorNode* nodeDecode(Reader* rP, int depth)
 {
   uint8_t tag;
 
-  if (depth > 256)
+  if (depth > DEPTH_MAX)
     return fail(rP, "nested too deep");
 
   if (getByte(rP, &tag) == false)
@@ -1387,9 +1392,6 @@ static CorNode* nodeDecode(Reader* rP, int depth)
     nodeP->value.b = ((flags & 1) != 0);
     break;
 
-  case CorNull:
-    break;
-
   case CorString:
     if ((flags & STRING_TERM) != 0)
     {
@@ -1451,8 +1453,9 @@ static CorNode* nodeDecode(Reader* rP, int depth)
     }
     break;
 
-  default:
-    return fail(rP, "unknown value type");
+  case CorNull:
+  case CorNone:                                    // not possible: refused above
+    break;
   }
 
   return nodeP;
