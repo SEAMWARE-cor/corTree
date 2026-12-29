@@ -91,3 +91,18 @@ A sibling repo of the rest of the stack: `-I..` and `../corTree/libcorTree.a`.
 ```sh
 make di
 ```
+
+## Unit tests
+
+```sh
+make test                  # build and run them: obj/<build>/corTreeTest
+make test T=corTreeBin     # only those with the text in their name (<file>.<test>)
+make test-san              # under the address and undefined-behaviour sanitizers
+make test-valgrind         # under valgrind: an error or a leak fails the test it is in
+make coverage              # the lines of each source file, and how many of them the tests ran
+make arm64-test            # built for aarch64, run under QEMU
+```
+
+The tests are in `test/`, on corBase's runner (corBase's README, "Unit tests"): `test/mocks.h` has the system's functions a
+test can replace, `test/testTree.h` makes a tree from a short text and a text from a tree. They link `../corBase`, `../corLog`
+and `../corAlloc`, built. CI runs all of this for every pull request, on x86-64 and ARM, and the tests on macOS.

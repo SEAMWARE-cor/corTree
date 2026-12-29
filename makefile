@@ -62,7 +62,27 @@ CFLAGS       += -DCOR_T_ON
 endif
 OBJDIR        = obj/$(BUILD)
 OBJECTS       = $(LIB_SOURCES:%.c=$(OBJDIR)/%.o)
-DEPS          = $(OBJECTS:.o=.d)
+DEPS          = $(OBJECTS:.o=.d) $(TEST_OBJECTS:.o=.d)
+
+#
+# corTreeTest - the unit tests: test/<source>Test.c, one per source file, and the runner every cor library uses for its
+# own (../corBase/corUnitTest.c - in no archive). `make test` builds and runs them; they stay in obj/.
+#
+TEST          = $(OBJDIR)/corTreeTest
+TEST_SOURCES  = $(wildcard test/*Test.c)
+TEST_OBJECTS  = $(TEST_SOURCES:%.c=$(OBJDIR)/%.o) $(OBJDIR)/test/corUnitTest.o
+TEST_DIRS     = ../corAlloc ../corLog ../corBase
+TEST_ARCHIVES = $(foreach d,$(TEST_DIRS),$(d)/lib$(notdir $(d)).a)
+TEST_LIBS     = -lm -lpthread $(TEST_LDFLAGS)
+
+#
+# The mocks - test/mocks.h names the system's functions that a test can replace: the linker sends the calls to them
+#
+ifeq ($(shell uname -s),Linux)
+TEST_SOURCES += test/mocks.c
+MOCKS         = $(shell awk -F', *' '/^COR_MOCK/ { print $$2 }' test/mocks.h)
+TEST_LIBS    += $(MOCKS:%=-Wl,--wrap=%)
+endif
 
 #
 # The archive and the shared library are built PER FLAVOUR, in $(OBJDIR), and then STAGED to the repo
@@ -99,7 +119,7 @@ $(OBJDIR)/.flags: FORCE
 	@echo '$(CC) $(CFLAGS)' | cmp -s - $@ || echo '$(CC) $(CFLAGS)' > $@
 
 $(OBJDIR)/%.o: %.c $(OBJDIR)/.flags
-	@mkdir -p $(OBJDIR)
+	@mkdir -p $(@D)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 #
@@ -113,6 +133,55 @@ $(OBJDIR)/$(LIB): $(OBJECTS)
 
 $(OBJDIR)/$(LIB_SO): $(OBJECTS)
 	$(CC) -shared -o $@ $(OBJECTS)
+
+$(TEST): $(TEST_OBJECTS) $(OBJDIR)/$(LIB)
+	$(CC) -o $@ $(TEST_OBJECTS) $(OBJDIR)/$(LIB) $(TEST_ARCHIVES) $(TEST_LIBS)
+
+$(OBJDIR)/test/corUnitTest.o: ../corBase/corUnitTest.c $(OBJDIR)/.flags
+	@mkdir -p $(@D)
+	$(CC) $(CFLAGS) -D_GNU_SOURCE -c $< -o $@
+
+#
+# test            the unit tests; T="<text> ..." - only those with the text in their name: make test T=corTreeBin
+# test-san        under the address and undefined-behaviour sanitizers
+# test-valgrind   under valgrind: an error or a leak fails the test it is in
+# coverage        the lines each source file has, and how many of them the tests ran - in the library, or in the copy a
+#                 test has when it #includes the source for its static functions
+#
+test: $(TEST)
+	$(TEST) $(T)
+
+test-san:
+	$(MAKE) BUILD=san EXTRA_CFLAGS="$(EXTRA_CFLAGS) -DCOR_T_ON -g -U_FORTIFY_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=undefined" \
+	        TEST_LDFLAGS="-fsanitize=address,undefined" obj/san/corTreeTest
+	obj/san/corTreeTest $(T)
+
+test-valgrind: $(TEST)
+	COR_TREE_HEAP=malloc valgrind -q --leak-check=full --errors-for-leak-kinds=definite,indirect --error-exitcode=9 $(TEST) $(T)
+
+coverage:
+	@rm -rf obj/cov/*.gcda obj/cov/test/*.gcda
+	$(MAKE) BUILD=cov EXTRA_CFLAGS="$(EXTRA_CFLAGS) -DCOR_T_ON --coverage -O0" TEST_LDFLAGS=--coverage obj/cov/corTreeTest
+	obj/cov/corTreeTest > obj/cov/test.log || { cat obj/cov/test.log; exit 1; }
+	@for f in $(LIB_SOURCES); do                                                                                \
+	   { gcov -n -o obj/cov $$f; gcov -n -o obj/cov/test/$$(basename $$f .c)Test.o test/$$(basename $$f .c)Test.c; } 2> /dev/null | \
+	   grep -A1 "^File '\(.*/\)\?$$f'" | sed -n "s/^Lines executed:\([0-9.]*\)% of \([0-9]*\)/\1 \2 $$f/p" |  \
+	   sort -n | tail -1;                                                                                       \
+	 done | sort -n | awk '{ hit += $$1 * $$2 / 100; all += $$2; printf "%6.1f %%  %4d  %s\n", $$1, $$2, $$3 }    \
+	                       END { printf "%6.1f %%  %4d  all\n", 100 * hit / all, all }'
+
+#
+# arm64-test - the unit tests built for aarch64 and run under QEMU (packages gcc-aarch64-linux-gnu and
+# qemu-user). Objects AND archives under obj/arm64 - the test target alone, so nothing is staged: the
+# top-level library is what every sibling links, and an aarch64 one there breaks the next x86 build of
+# all of them.
+#
+ARM64_CC      = aarch64-linux-gnu-gcc
+
+arm64-test:
+	for d in $(TEST_DIRS); do $(MAKE) -C $$d BUILD=arm64 CC=$(ARM64_CC) obj/arm64/lib$$(basename $$d).a || exit 1; done
+	$(MAKE) BUILD=arm64 CC=$(ARM64_CC) TEST_ARCHIVES="$(foreach d,$(TEST_DIRS),$(d)/obj/arm64/lib$(notdir $(d)).a)" obj/arm64/corTreeTest
+	qemu-aarch64 -L /usr/aarch64-linux-gnu obj/arm64/corTreeTest
 
 #
 # install - nothing to copy. Consumers compile with `-I..` and link
@@ -130,6 +199,6 @@ clean:
 
 FORCE:
 
-.PHONY: all install di ci clean FORCE
+.PHONY: arm64-test test test-san test-valgrind coverage all install di ci clean FORCE
 
 -include $(DEPS)
