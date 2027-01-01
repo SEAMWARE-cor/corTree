@@ -16,6 +16,7 @@
 #include <string.h>                               // strcmp
 #include <sys/mman.h>                             // mmap, madvise
 
+#include "corBase/corMemory.h"                    // corMalloc
 #include "corLog/corLog.h"                        // COR_W
 #include "corTree/corTreeHeap.h"                  // Own interface
 
@@ -212,7 +213,7 @@ void* corTreeHeapAlloc(int size)
   pthread_once(&heapOnce, heapInit);
 
   if ((heapStart == NULL) || (size > 1024) || (size <= 0))
-    return malloc(size);
+    return corMalloc(size);
 
   int          ix    = (size + 7) / 8 - 1;
   int          bytes = (ix + 1) * 8;
@@ -249,7 +250,7 @@ void* corTreeHeapAlloc(int size)
         if (offset + 16384 > heapSize)
         {
           pthread_mutex_unlock(&cP->mutex);
-          return malloc(size);    // the range is full
+          return corMalloc(size);    // the range is full
         }
 
 #if defined(MADV_DODUMP)
