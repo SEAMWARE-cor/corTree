@@ -18,6 +18,7 @@
 #include <math.h>                                 // fabs
 #include <float.h>                                // FLT_MAX
 
+#include "corBase/corMemory.h"                    // corMalloc, corCalloc, corRealloc
 #include "corAlloc/CorAlloc.h"                    // CorAlloc
 #include "corAlloc/corAlloc.h"                    // corAlloc
 #include "corTree/CorNode.h"                      // CorNode
@@ -115,8 +116,8 @@ static bool tableInit(CorBinTable* tP, int max)
   while (tP->hashSize < max * 2)
     tP->hashSize *= 2;
 
-  tP->stringV = calloc(max > 0 ? max : 1, sizeof(char*));
-  tP->hashV   = calloc(tP->hashSize, sizeof(int));
+  tP->stringV = corCalloc(max > 0 ? max : 1, sizeof(char*));
+  tP->hashV   = corCalloc(tP->hashSize, sizeof(int));
 
   return (tP->stringV != NULL) && (tP->hashV != NULL);
 }
@@ -156,7 +157,7 @@ static bool tableAdd(CorBinTable* tP, const char* s, int len)
   if (tP->count >= tP->max)
     return false;
 
-  char* copy = malloc(len + 1);
+  char* copy = corMalloc(len + 1);
   if (copy == NULL)
     return false;
 
@@ -267,7 +268,7 @@ static __attribute__((noinline, cold)) bool roomGrow(CorBinBuffer* bP, int n)
   if (size > 0x7FFFFFFF)
     size = 0x7FFFFFFF;
 
-  char* buf = realloc(bP->buf, (size_t) size);
+  char* buf = corRealloc(bP->buf, (size_t) size);
   if (buf == NULL)
     return false;
 
@@ -685,7 +686,7 @@ static inline CacheEntry* cacheGet(CorBinTables* tablesP, const char* s)
 
   if (tablesP->cacheP == NULL)
   {
-    tablesP->cacheP = calloc(1, sizeof(CorBinStringCache));
+    tablesP->cacheP = corCalloc(1, sizeof(CorBinStringCache));
     if (tablesP->cacheP == NULL)
       return NULL;
   }
@@ -1096,7 +1097,7 @@ static void* memAlloc(Reader* rP, int size)
   //
   size = (size + 7) & ~7;
 
-  return (rP->kaP != NULL) ? corAlloc(rP->kaP, size) : malloc(size);
+  return (rP->kaP != NULL) ? corAlloc(rP->kaP, size) : corMalloc(size);
 }
 
 
